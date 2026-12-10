@@ -2,9 +2,9 @@
 
 A tiny, cute place to drop text and files and pick them up from any device.
 
-No accounts, no names, no setup. Open the page, type a message or attach a file, and it's there on your phone, laptop or a friend's computer a few seconds later.
+No accounts, no names, no setup. Open the page, type a message or attach a file, and other open devices receive it as soon as it is saved.
 
-**Live:** https://droppad.vercel.app
+**Live** https://droppad.space · **About and help** https://info.droppad.space
 
 ![droppad screenshot](docs/screenshot.png)
 
@@ -13,12 +13,12 @@ No accounts, no names, no setup. Open the page, type a message or attach a file,
 ## Features
 
 - **One message box.** Type text, attach files, or both, then press Enter or the send button.
-- **Any file type**, up to 500 MB per file: images, PDFs, zips, docs, videos, audio, anything.
+- **Any file type.** DropPad has no per-file size or attachment count setting. Vercel Blob's file-size and plan quotas apply.
 - **Previews in the chat.** Images show inline, videos and audio play right on the page, and other files appear as a card with their type (PDF, ZIP, DOCX...).
 - **View and download.** Open any file in the browser or download it with its original name.
 - **Copy text** with one click, or download a message as a `.txt` file.
 - **Drag & drop or paste.** Drop files anywhere on the page, or paste a screenshot straight into the box.
-- **Live updates.** Every open page checks for new messages every 5 seconds, no refresh needed.
+- **Live updates.** Messages show immediately to the sender and are pushed to other open tabs as soon as they're saved. Text can be sent while files upload.
 - **Nothing extra on screen.** Only the content is shown; the date and time appear when you hover (or tap on phones).
 - **Saved permanently.** Messages and files stay until someone removes them.
 - **Cute by design.** Pink flower background, die-cut stickers (heart, strawberry, bunny, cloud, daisy, star, sakura), soft pastel bubbles, and it works on phones too.
@@ -47,26 +47,26 @@ sequenceDiagram
     participant API as Next.js API (Vercel)
     participant Blob as Vercel Blob
     participant DB as Neon Postgres
-    participant CDN as Vercel CDN
+    participant R as Other open boards
 
     Note over B,DB: Sending a file
     B->>API: POST /api/upload (ask for an upload token)
-    API-->>B: short-lived token (files/ only, max 500 MB)
+    API-->>B: short-lived token (files/ only)
     B->>Blob: upload the file directly
     B->>API: POST /api/items { url }
     API->>Blob: head(url), confirm it's really in our store
     API->>DB: insert message row
-    API->>CDN: purge cached list (tag "items")
+    DB-->>API: NOTIFY when the insert commits
+    API-->>R: send the saved item over the live stream
 
-    Note over B,CDN: Live updates (every 5 s)
-    B->>CDN: GET /api/items
-    CDN-->>B: cached list (no database hit)
-    CDN->>API: only after a purge: fetch a fresh list from DB
+    Note over B,DB: Opening the board
+    B->>API: GET /api/items?page=1 (recent messages)
+    B->>API: GET /api/items/stream (resume from last seen message)
 ```
 
-- **Files** go from the browser **straight to Vercel Blob** (client uploads), so they skip Vercel's 4.5 MB request limit. Files over 100 MB are uploaded in parts.
+- **Files** go from the browser **straight to Vercel Blob**, bypassing the normal Vercel Functions request limit. Files over 100 MB use multipart uploads. Up to three attachments upload at once, and the rest wait for a slot.
 - **Messages** (text, plus a pointer to each file) live in a **Neon Postgres** table.
-- **The list is cached on Vercel's CDN** under the tag `items`. Each new message purges that tag, so every open page sees it on its next check. In between, the 5-second checks are served from the cache and never touch the database or the storage quota.
+- **Live updates** use PostgreSQL `LISTEN`/`NOTIFY` and server-sent events. Each stream resumes from its last delivered message after reconnecting. The board loads recent messages first and fetches older messages as you scroll.
 - **Safety checks:** upload tokens only allow paths under `files/`, and the server verifies every file URL with `head()` before saving it, so nobody can slip in links to outside content.
 
 ## Tech stack
@@ -76,7 +76,8 @@ sequenceDiagram
 | Framework | [Next.js 16](https://nextjs.org) (App Router) + React 19 |
 | File storage | [Vercel Blob](https://vercel.com/docs/vercel-blob) (public store) |
 | Database | [Neon](https://neon.tech) serverless Postgres (via the Vercel Marketplace) |
-| Caching | Vercel CDN + cache tags (`@vercel/functions`) |
+| Live updates | PostgreSQL notifications + server-sent events |
+| Analytics | Vercel Web Analytics |
 | Hosting | [Vercel](https://vercel.com), auto-deployed from `main` |
 | Fonts | Fredoka + Nunito (Google Fonts via `next/font`) |
 | Styling | Plain CSS; stickers and flower pattern are hand-made inline SVG |
@@ -86,13 +87,16 @@ sequenceDiagram
 ```
 droppad/
 ├── app/
-│   ├── page.js              # the whole UI: message box, feed, live polling, uploads
+│   ├── page.js              # homepage metadata and chat entry point
+│   ├── home.js              # message box, feed, and uploads
+│   ├── [infoPage]/          # pages served on info.droppad.space
 │   ├── stickers.js          # SVG stickers (heart, strawberry, bunny, cloud, daisy, star, sakura)
 │   ├── globals.css          # pink theme, flower background, bubbles, message box
 │   ├── layout.js            # fonts, page title, theme colour
 │   ├── icon.svg             # favicon (pink heart)
 │   └── api/
-│       ├── items/route.js   # GET list of messages · POST a new text or file
+│       ├── items/route.js   # GET messages · POST a new text or file
+│       ├── items/stream/    # live updates and reconnect catch-up
 │       └── upload/route.js  # issues upload tokens for direct-to-Blob uploads
 ├── docs/screenshot.png
 └── package.json
@@ -102,7 +106,7 @@ droppad/
 
 ### `GET /api/items`
 
-Returns every message, newest first. Cached on the CDN until a new message is saved.
+Returns every message, newest first. Use `?page=1` to fetch the latest page as `{ items, before }`. When `before` is present, pass it as `?page=1&before=…` to get older messages.
 
 ```json
 [
@@ -125,11 +129,15 @@ Or register a file that was just uploaded to Blob:
 { "url": "https://<store>.public.blob.vercel-storage.com/files/<id>/<name>" }
 ```
 
-Text is limited to 50,000 characters. Returns `{ "ok": true }`, or `400` with an `error` message.
+Returns `{ "ok": true, "item": { ... } }`. Clients can include a UUID in `id` to retry a save without duplicating the message. Vercel's request-size limit applies to text posts.
+
+### `GET /api/items/stream`
+
+Opens a server-sent events stream. Set `after` to `start` for an empty board or to `<time>/<id>` for the newest loaded item. On reconnect, `Last-Event-ID` takes precedence. Each `items` event contains the saved rows after that cursor.
 
 ### `POST /api/upload`
 
-Used by `upload()` from `@vercel/blob/client`; you never call it by hand. It hands the browser a short-lived token that only allows uploading to `files/…`, with files up to 500 MB.
+Used by `upload()` from `@vercel/blob/client`. It hands the browser a short-lived token for `files/…`. [Vercel Blob's file-size limits and plan quotas apply.](https://vercel.com/docs/vercel-blob/usage-and-pricing)
 
 ## Database
 
@@ -175,8 +183,7 @@ Environment variables used:
 | --- | --- |
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob store token (added when the Blob store is connected) |
 | `DATABASE_URL` | Neon Postgres connection string (added by the Neon integration) |
-
-> Locally, the CDN cache and cache-tag purges are skipped, so every request reads straight from the database.
+| `DATABASE_URL_UNPOOLED` | Direct Neon connection string for the live Postgres subscription |
 
 ## Deploy your own copy
 
@@ -192,19 +199,13 @@ Environment variables used:
 4. Create the table: run the SQL from [Database](#database) in the Neon SQL editor (or with `psql "$DATABASE_URL"`).
 5. Redeploy. Every push to `main` deploys automatically after that.
 
-## Free plan limits
+## Hosting limits
 
-droppad is built to stay inside Vercel's and Neon's free tiers for personal use:
+The attached Vercel Blob store sets the maximum file size and total storage quota. Large attachments and downloads use more storage and transfer. Open live streams also use Vercel and Neon resources. Check each provider's usage dashboard for your plan allowances.
 
-| Thing | Free allowance | What uses it in droppad |
-| --- | --- | --- |
-| Blob storage | 1 GB | the files you upload |
-| Blob uploads ("advanced operations") | 2,000 / month | 1 per file (files over 100 MB use a few) |
-| Blob data transfer | 10 GB / month | viewing and downloading files |
-| Neon storage | 0.5 GB | text messages (tiny) |
-| Neon compute | 100 CU-hours / month | only when a message is saved or the cache is refreshed |
+## Search and analytics
 
-Text messages don't count against the Blob limits, and the live 5-second checks are served from the CDN cache, so leaving the page open is free. If the Blob limits are exceeded on the Hobby plan, Vercel pauses Blob until the next month, so keep an eye on **Usage** in the Vercel dashboard if you upload a lot.
+The homepage is canonical at `https://droppad.space/`. The About, How to use, FAQ, and Privacy pages are hosted at `https://info.droppad.space/`, with their own sitemap. Both hosts advertise their respective sitemap in `robots.txt`. Web Analytics is enabled at the Vercel project level.
 
 ## Removing things
 
@@ -213,7 +214,7 @@ There's no delete button on purpose: the page stays simple, and strangers with t
 - **A message:** delete its row in the Neon SQL editor, e.g. `delete from items where text = '…';`
 - **A file:** delete the row as above, then the file itself in **Vercel → Storage → droppad-files**.
 
-New rows show up for everyone within a few seconds. A deleted row can stay visible until the next new message clears the cache; to clear it right away, run `vercel cache dangerously-delete --tag items`.
+New rows are pushed live. Reload the board to remove a deleted row from a tab that already loaded it.
 
 ---
 
