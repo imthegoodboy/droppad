@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { head } from '@vercel/blob';
 import { itemCursor, validCursor } from '../../item-cursor';
+import { MAX_TEXT_LENGTH, TEXT_LIMIT_MESSAGE } from '../../text-limit';
 import { insertItem, readAllItems, readItemPage } from '../database';
 
 export const dynamic = 'force-dynamic';
@@ -26,6 +27,9 @@ export async function POST(request) {
 
   let item;
   if (typeof body?.text === 'string') {
+    if (body.text.length > MAX_TEXT_LENGTH) {
+      return Response.json({ error: TEXT_LIMIT_MESSAGE }, { status: 413 });
+    }
     if (!body.text.trim() || body.text.includes('\0')) return Response.json({ error: 'Bad text' }, { status: 400 });
     item = await insertItem({ id, kind: 'text', text: body.text });
   } else if (typeof body?.url === 'string') {

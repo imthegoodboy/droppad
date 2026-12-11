@@ -2,6 +2,7 @@
 
 import { memo, useEffect, useRef, useState } from 'react';
 import Stickers, { HeartSticker, MiniHeart } from './stickers';
+import { MAX_TEXT_LENGTH, TEXT_LIMIT_MESSAGE } from './text-limit';
 import useItems from './use-items';
 
 const EXT = {
@@ -63,7 +64,8 @@ export default function Home() {
   const textRetry = useRef(null);
   const activeBatch = useRef(null);
   const fileRetries = useRef(new WeakMap());
-  const status = textError || uploadStatus || (pendingText ? 'sending…' : '');
+  const textLimitStatus = text.length === MAX_TEXT_LENGTH ? TEXT_LIMIT_MESSAGE : '';
+  const status = textError || uploadStatus || (pendingText ? 'sending…' : textLimitStatus);
   const showPending = pendingText && !items?.some((item) => item.id === pendingText.id);
 
   // grow the message box with its text
@@ -215,6 +217,7 @@ export default function Home() {
           <textarea
             ref={box}
             rows={1}
+            maxLength={MAX_TEXT_LENGTH}
             placeholder="write something cute ♡"
             value={text}
             onChange={(e) => setText(e.target.value)}

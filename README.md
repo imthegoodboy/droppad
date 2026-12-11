@@ -129,7 +129,7 @@ Or register a file that was just uploaded to Blob:
 { "url": "https://<store>.public.blob.vercel-storage.com/files/<id>/<name>" }
 ```
 
-Returns `{ "ok": true, "item": { ... } }`. Clients can include a UUID in `id` to retry a save without duplicating the message. Vercel's request-size limit applies to text posts.
+Returns `{ "ok": true, "item": { ... } }`. Clients can include a UUID in `id` to retry a save without duplicating the message. Text messages have a 4,000-character limit, measured in UTF-16 code units. Longer text posts return `413`.
 
 ### `GET /api/items/stream`
 
